@@ -7,9 +7,11 @@ final class AudioOutputRoutingTests: XCTestCase {
         var available: Set<String> = ["headphones", "speakers", VirtualOutput.uid]
         var builtIn: String? = "speakers"
         var selected: [String] = []
+        var containingVirtual: Set<String> = []
         var reject: String?
         lazy var routing = AudioOutputRouting(current: { self.current },
             available: { self.available.contains($0) }, builtIn: { self.builtIn },
+            includesVirtualOutput: { self.containingVirtual.contains($0) },
             select: {
                 if self.reject == $0 { throw PlayLinkError.message("Device disappeared") }
                 self.selected.append($0)
@@ -46,6 +48,31 @@ final class AudioOutputRoutingTests: XCTestCase {
         try outputs.routing.start()
         try outputs.routing.restore()
         XCTAssertEqual(outputs.selected, ["headphones"])
+    }
+
+    func testMultiOutputRemainsSelectedWhenStartingAndStopping() throws {
+        let outputs = Outputs()
+        outputs.routing.observe()
+        outputs.current = "multi-output"
+        outputs.containingVirtual.insert("multi-output")
+        outputs.routing.observe()
+        try outputs.routing.start()
+        try outputs.routing.restore()
+        XCTAssertEqual(outputs.current, "multi-output")
+        XCTAssertTrue(outputs.selected.isEmpty)
+        // Observing the multi-output must not replace the previous local output.
+        outputs.current = VirtualOutput.uid
+        try outputs.routing.restore()
+        XCTAssertEqual(outputs.selected, ["headphones"])
+    }
+
+    func testRestorationSkipsPreviousOutputThatNowContainsAirplay() throws {
+        let outputs = Outputs()
+        outputs.current = "multi-output"
+        try outputs.routing.start()
+        outputs.containingVirtual.insert("multi-output")
+        try outputs.routing.restore()
+        XCTAssertEqual(outputs.current, "speakers")
     }
 
     func testMissingPreviousDeviceFallsBackToBuiltInSpeakers() throws {

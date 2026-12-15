@@ -57,6 +57,13 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
+    func refreshOutputRoute() {
+        controlQueue.async {
+            do { try self.tap?.refreshOutputRoute() }
+            catch { self.onError?(error.localizedDescription) }
+        }
+    }
+
     func start(descriptor: Int32) async throws {
         try attachPipe(descriptor)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

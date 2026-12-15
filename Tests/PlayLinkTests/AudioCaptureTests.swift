@@ -59,6 +59,26 @@ final class AudioCaptureTests: XCTestCase {
         }
     }
 
+    func testBoostAmplifiesPCMAndClampsOverload() throws {
+        for (gain, input, expected): (Float, Float, Int) in [
+            (1.5, 0.5, 24576), (1.5, -0.5, -24576),
+            (1.5, 0.9, 32767), (1.5, -0.9, -32768),
+            (2, 0.25, 16384), (2, -0.25, -16384),
+            (2, 0.9, 32767), (2, -0.9, -32768)
+        ] {
+            let pipe = Pipe()
+            let capture = AudioCapture()
+            capture.setGain(gain)
+            try capture.attachPipe(pipe.fileHandleForWriting.fileDescriptor)
+            capture.process(try makeSample(left: input, right: input))
+            pipe.fileHandleForReading.readData(ofLength: 3840).withUnsafeBytes { bytes in
+                let samples = bytes.bindMemory(to: Int16.self)
+                XCTAssertEqual(Int(samples[0]), expected, accuracy: 1)
+                XCTAssertEqual(Int(samples[1]), expected, accuracy: 1)
+            }
+        }
+    }
+
     func testFullPipeDropsFramesWithoutBlockingCapture() throws {
         let pipe = Pipe()
         let capture = AudioCapture()

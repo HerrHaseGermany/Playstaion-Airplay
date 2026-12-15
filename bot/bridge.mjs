@@ -7,6 +7,7 @@ import { validateConfig } from './pcm.mjs';
 import { createLiveAudio } from './audio.mjs';
 import { watchUser } from './follow.mjs';
 import { leaveAndConfirm } from './shutdown.mjs';
+import { watchVoiceMetrics } from './voice-metrics.mjs';
 
 if (process.argv.includes('--doctor')) {
   console.log(generateDependencyReport());
@@ -16,12 +17,15 @@ if (process.argv.includes('--doctor')) {
 const emit = (event, detail = {}) => process.stdout.write(`${JSON.stringify({ event, ...detail })}\n`);
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
 let connection, player, source, silenceTimer, connectTimer;
+let voiceMetrics;
 let ending = false;
 let secret = '';
 let revision = 0, unwatch;
 const clean = value => String(value).split(secret || '\0').join('[redacted]');
 
 function leaveVoice() {
+  voiceMetrics?.stop();
+  voiceMetrics = undefined;
   clearInterval(silenceTimer);
   player?.stop(true);
   source?.destroy();
@@ -128,6 +132,10 @@ async function join(channelId, id, lastAudio) {
   if (!current()) return;
   const audio = createLiveAudio(Math.min(channel.bitrate, 128_000));
   source = audio.source;
+  voiceMetrics = watchVoiceMetrics(voice, () => ({
+    pendingPCMBytes: audio.source.pending.length,
+    encodedPackets: audio.source.readableLength,
+  }), stats => emit('voice-metrics', stats));
   player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
   player.on('error', error => { if (current()) fail(error); });
   voice.subscribe(player);

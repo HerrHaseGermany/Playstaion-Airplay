@@ -5,6 +5,7 @@ final class AudioOutputRouting {
     private let current: () -> String?
     private let available: (String) -> Bool
     private let builtIn: () -> String?
+    private let includesVirtualOutput: (String) -> Bool
     private let select: (String) throws -> Void
     private var previousUID: String?
     var onRemember: ((String) -> Void)?
@@ -12,11 +13,13 @@ final class AudioOutputRouting {
     init(current: @escaping () -> String? = VirtualOutput.defaultUID,
          available: @escaping (String) -> Bool = VirtualOutput.isAvailableOutput,
          builtIn: @escaping () -> String? = VirtualOutput.builtInOutputUID,
+         includesVirtualOutput: @escaping (String) -> Bool = VirtualOutput.includesVirtualOutput,
          select: @escaping (String) throws -> Void = VirtualOutput.select) {
         self.current = current
         self.available = available
         self.builtIn = builtIn
         self.select = select
+        self.includesVirtualOutput = includesVirtualOutput
     }
 
     func observe() {
@@ -24,7 +27,7 @@ final class AudioOutputRouting {
     }
 
     func remember(_ uid: String) {
-        guard uid != VirtualOutput.uid, previousUID != uid else { return }
+        guard uid != VirtualOutput.uid, !includesVirtualOutput(uid), previousUID != uid else { return }
         previousUID = uid
         onRemember?(uid)
     }
@@ -33,7 +36,7 @@ final class AudioOutputRouting {
         guard let uid = current() else {
             throw PlayLinkError.message("Could not read the current audio output. Choose an output in macOS Sound settings and retry.")
         }
-        guard uid != VirtualOutput.uid else { return }
+        guard uid != VirtualOutput.uid, !includesVirtualOutput(uid) else { return }
         remember(uid)
         try select(VirtualOutput.uid)
     }
@@ -42,7 +45,7 @@ final class AudioOutputRouting {
         // A manual/device-driven change always takes priority, even if its
         // Core Audio notification has not reached the model yet.
         guard current() == VirtualOutput.uid else { observe(); return }
-        if let previousUID, available(previousUID) {
+        if let previousUID, !includesVirtualOutput(previousUID), available(previousUID) {
             do { try select(previousUID); return }
             catch { /* The device may have disappeared since the availability check. */ }
         }

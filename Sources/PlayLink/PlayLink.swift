@@ -23,11 +23,19 @@ final class PlayLinkModel: ObservableObject {
     @Published private(set) var launchAtLogin = false
     @Published private(set) var loginApprovalRequired = false
     @Published var loginError = ""
-    @Published var volume: Double = UserDefaults.standard.object(forKey: "streamVolume") as? Double ?? 1 {
+    private let volumeSettings = StreamVolumeSettings()
+    @Published private(set) var rememberVolume = StreamVolumeSettings().rememberedVolume != nil
+    @Published var volume: Double = StreamVolumeSettings().resetVolume {
         didSet {
-            UserDefaults.standard.set(volume, forKey: "streamVolume")
+            if rememberVolume { volumeSettings.remember(volume) }
             capture?.setGain(Float(volume))
         }
+    }
+
+    func toggleRememberVolume() {
+        rememberVolume.toggle()
+        if rememberVolume { volumeSettings.remember(volume) }
+        else { volumeSettings.forget() }
     }
     private var bridge: DiscordBridge?
     private var capture: AudioCapture?
@@ -122,6 +130,7 @@ final class PlayLinkModel: ObservableObject {
             return
         }
         error = ""
+        volume = volumeSettings.resetVolume
         active = true
         do {
             try outputRouting.start()
@@ -202,6 +211,7 @@ final class PlayLinkModel: ObservableObject {
         let oldBridge = bridge
         capture = nil
         bridge = nil
+        volume = volumeSettings.resetVolume
         // Stop callbacks before closing or terminating the pipe's reader.
         let previousCleanup = cleanup
         cleanup = Task {
@@ -229,13 +239,15 @@ final class PlayLinkModel: ObservableObject {
     func forgetToken() { TokenStore.delete(); token = ""; editingConnection = true }
 
     func refreshOutput() {
+        outputObserver.refreshWatchedOutput()
         outputRouting.observe()
         let device = VirtualOutput.deviceID()
         outputInstalled = VirtualOutput.driverBox() != nil
         outputAvailable = device != nil
         if outputAvailable { onOutputAvailable?() }
         systemVolumeAvailable = VirtualOutput.supportsSystemVolume()
-        outputSelected = device != nil && VirtualOutput.defaultDevice() == device
+        outputSelected = VirtualOutput.isSelected()
+        if outputSelected { capture?.refreshOutputRoute() }
         switch outputSelection.update(selected: outputSelected) {
         case .start: start()
         case .stop:
@@ -378,8 +390,16 @@ struct ContentView: View {
                 ProgressView(value: Double(model.level)).tint(.green)
                 HStack {
                     Image(systemName: "speaker.fill")
-                    Slider(value: $model.volume, in: 0...1)
-                    Text("\(Int(model.volume * 100))%").monospacedDigit().frame(width: 38)
+                    Slider(value: $model.volume, in: 0...2)
+                        .help("Stream level: 100% keeps the original level; higher values amplify the audio.")
+                    Text("\(Int((model.volume * 100).rounded()))%").monospacedDigit().frame(width: 38)
+                    Button(action: model.toggleRememberVolume) {
+                        Image(systemName: model.rememberVolume ? "bookmark.fill" : "bookmark")
+                    }
+                    .accessibilityLabel("Remember stream level")
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.rememberVolume ? .blue : .gray)
+                    .help("When enabled, remember the stream level across starts, stops and app launches. Otherwise, reset to 100% on start and stop.")
                 }
             }
             if !model.error.isEmpty {

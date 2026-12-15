@@ -50,12 +50,20 @@ final class DiscordBridge {
             let line = pending[..<end]
             if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                let kind = event["event"] as? String {
-                if kind == "stopped" {
+                if kind == "voice-metrics" {
+                    let count = event["packets"] as? Int ?? 0
+                    let mean = event["dispatchMeanMs"] as? Double ?? -1
+                    let maximum = event["dispatchMaxMs"] as? Double ?? -1
+                    let ping = event["gatewayPingMs"] as? Double ?? -1
+                    let pendingBytes = event["pendingPCMBytes"] as? Int ?? 0
+                    let encodedPackets = event["encodedPackets"] as? Int ?? 0
+                    logger.notice("Voice metrics: packets=\(count) dispatchMeanMs=\(mean) dispatchMaxMs=\(maximum) gatewayPingMs=\(ping) pendingPCMBytes=\(pendingBytes) encodedPackets=\(encodedPackets)")
+                } else if kind == "stopped" {
                     let confirmed = event["confirmed"] as? Bool ?? false
                     let elapsed = event["elapsedMs"] as? Int ?? -1
                     logger.notice("Discord leave confirmed=\(confirmed) elapsedMs=\(elapsed)")
                 }
-                onEvent?(kind, event[kind == "ready" ? "channel" : "message"] as? String ?? "")
+                if kind != "voice-metrics" { onEvent?(kind, event[kind == "ready" ? "channel" : "message"] as? String ?? "") }
             }
             pending.removeSubrange(...end)
         }

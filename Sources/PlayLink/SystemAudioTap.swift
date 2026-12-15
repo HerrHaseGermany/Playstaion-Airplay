@@ -16,6 +16,9 @@ final class SystemAudioTap {
     private let receive: (AVAudioPCMBuffer) -> Void
     private let reportError: (String) -> Void
     private var started = false
+    private var routeUID: String?
+    private var routedMixdown = false
+    private var watchedProcesses = Set<AudioObjectID>()
     private var loggedLayout = false
     private let logger = Logger(subsystem: "de.raudzis.playlink", category: "SystemAudioTap")
 
@@ -32,17 +35,26 @@ final class SystemAudioTap {
             guard VirtualOutput.deviceID() != nil else {
                 throw PlayLinkError.message("Install the Playstation Airplay audio output and restart your Mac first.")
             }
-            let config = CATapDescription(excludingProcesses: try excludedProcesses(),
-                                          deviceUID: VirtualOutput.uid, stream: 0)
+            loggedLayout = false
+            let target = VirtualOutput.captureUID()
+            routeUID = target
+            routedMixdown = target != VirtualOutput.uid
+            let config: CATapDescription
+            if routedMixdown {
+                config = CATapDescription(stereoMixdownOfProcesses: try routedProcesses())
+            } else {
+                config = CATapDescription(excludingProcesses: try excludedProcesses(), deviceUID: target, stream: 0)
+            }
             config.uuid = UUID()
             config.name = "Playstation Airplay System Audio"
             config.isPrivate = true
             config.muteBehavior = .unmuted
-            if #available(macOS 26.0, *) {
+            if #available(macOS 26.0, *), !routedMixdown {
                 config.bundleIDs = [Bundle.main.bundleIdentifier ?? "de.raudzis.playlink",
                                     "com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary"]
                 config.isProcessRestoreEnabled = true
             }
+            logger.notice("Preparing output tap for route=\(target, privacy: .public) routedMixdown=\(self.routedMixdown)")
             description = config
             try check(AudioHardwareCreateProcessTap(config, &tapID), "Create system audio tap")
 
@@ -84,12 +96,18 @@ final class SystemAudioTap {
                 }
             }
             logger.notice("Tap format: rate=\(format.mSampleRate) channels=\(format.mChannelsPerFrame) bytesPerFrame=\(format.mBytesPerFrame) interleaved=\(audioFormat.isInterleaved)")
+            var timebase = mach_timebase_info_data_t()
+            mach_timebase_info(&timebase)
+            let tickMilliseconds = Double(timebase.numer) / Double(timebase.denom) / 1_000_000
+            let virtualBufferFrames = VirtualOutput.bufferFrames() ?? 0
             try check(AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, audioQueue) {
-                [weak self] _, input, _, _, _ in
+                [weak self] now, input, inputTime, _, _ in
                 guard let self else { return }
                 let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
                 if !self.loggedLayout {
                     self.loggedLayout = true
+                    let inputAge = (Double(now.pointee.mHostTime) - Double(inputTime.pointee.mHostTime)) * tickMilliseconds
+                    self.logger.notice("Capture timing: inputAgeMs=\(inputAge) virtualBufferFrames=\(virtualBufferFrames)")
                     self.logger.notice("First callback: buffers=\(source.count) firstBytes=\(source.first?.mDataByteSize ?? 0) firstChannels=\(source.first?.mNumberChannels ?? 0)")
                 }
                 guard let pcm = Self.copyBufferList(input, format: audioFormat) else { return }
@@ -97,12 +115,13 @@ final class SystemAudioTap {
             }, "Prepare audio capture callback")
 
             let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshExclusions()
+                self?.refreshProcesses()
             }
             var processesAddress = property(kAudioHardwarePropertyProcessObjectList)
             try check(AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
                 &processesAddress, controlQueue, listener), "Watch audio processes")
             processListener = listener
+            try refreshProcessListeners()
         } catch {
             stop()
             throw error
@@ -129,6 +148,15 @@ final class SystemAudioTap {
         return pcm
     }
 
+    func refreshOutputRoute() throws {
+        guard description != nil, routeUID != VirtualOutput.captureUID(),
+              VirtualOutput.isSelected() else { return }
+        let wasStarted = started
+        stop()
+        try prepare()
+        if wasStarted { try start() }
+    }
+
     func start() throws {
         guard let ioProc else { throw PlayLinkError.message("The system audio tap is not prepared.") }
         // macOS prompts for audio-only permission here, never screen recording.
@@ -138,6 +166,10 @@ final class SystemAudioTap {
 
     func stop() {
         if let listener = processListener {
+            for process in watchedProcesses {
+                var address = processDevicesAddress()
+                AudioObjectRemovePropertyListenerBlock(process, &address, controlQueue, listener)
+            }
             var address = property(kAudioHardwarePropertyProcessObjectList)
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
                 &address, controlQueue, listener)
@@ -147,6 +179,8 @@ final class SystemAudioTap {
             if started { AudioDeviceStop(deviceID, ioProc) }
             AudioDeviceDestroyIOProcID(deviceID, ioProc)
         }
+        watchedProcesses.removeAll()
+        routeUID = nil
         ioProc = nil
         started = false
         if deviceID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(deviceID) }
@@ -156,20 +190,21 @@ final class SystemAudioTap {
         description = nil
     }
 
-    private func refreshExclusions() {
+    private func refreshProcesses() {
         guard tapID != kAudioObjectUnknown, let description else { return }
         do {
-            let processes = try excludedProcesses()
+            try refreshProcessListeners()
+            let processes = routedMixdown ? try routedProcesses() : try excludedProcesses()
             guard processes != description.processes else { return }
             description.processes = processes
             var address = property(kAudioTapPropertyDescription)
             var value = Unmanaged.passUnretained(description).toOpaque()
             try check(AudioObjectSetPropertyData(tapID, &address, 0, nil,
-                UInt32(MemoryLayout<UnsafeMutableRawPointer>.size), &value), "Update Discord audio exclusion")
+                UInt32(MemoryLayout<UnsafeMutableRawPointer>.size), &value), "Update captured audio processes")
         } catch { reportError(error.localizedDescription) }
     }
 
-    private func excludedProcesses() throws -> [AudioObjectID] {
+    private func allProcesses() throws -> [AudioObjectID] {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = property(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
@@ -181,7 +216,11 @@ final class SystemAudioTap {
             }
             try check(status, "Read audio processes")
         }
-        return processes.filter { process in
+        return processes
+    }
+
+    private func excludedProcesses() throws -> [AudioObjectID] {
+        try allProcesses().filter { process in
             var pid: pid_t = 0
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
             var pidAddress = property(kAudioProcessPropertyPID)
@@ -197,6 +236,50 @@ final class SystemAudioTap {
             let id = bundleID as String
             return id == Bundle.main.bundleIdentifier || id.lowercased().contains("discord")
         }.sorted()
+    }
+
+    private func processDevicesAddress() -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyDevices,
+            mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func routedProcesses() throws -> [AudioObjectID] {
+        let excluded = Set(try excludedProcesses())
+        guard let routeUID else { return [] }
+        return try allProcesses().filter { process in
+            guard !excluded.contains(process) else { return false }
+            var address = processDevicesAddress()
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(process, &address, 0, nil, &size) == noErr,
+                  size > 0 else { return false }
+            var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+            let status = devices.withUnsafeMutableBytes {
+                AudioObjectGetPropertyData(process, &address, 0, nil, &size, $0.baseAddress!)
+            }
+            guard status == noErr else { return false }
+            // Core Audio reports the physical/virtual members for multi-output
+            // clients, rather than the aggregate ID itself.
+            return devices.contains { device in
+                let uid = VirtualOutput.deviceUID(device)
+                return uid == VirtualOutput.uid || uid == routeUID
+            }
+        }.sorted()
+    }
+
+    private func refreshProcessListeners() throws {
+        guard routedMixdown, let listener = processListener else { return }
+        let processes = Set(try allProcesses())
+        for process in watchedProcesses.subtracting(processes) {
+            var address = processDevicesAddress()
+            AudioObjectRemovePropertyListenerBlock(process, &address, controlQueue, listener)
+            watchedProcesses.remove(process)
+        }
+        for process in processes.subtracting(watchedProcesses) {
+            var address = processDevicesAddress()
+            let status = AudioObjectAddPropertyListenerBlock(process, &address, controlQueue, listener)
+            // Processes can end between enumeration and listener registration.
+            if status == noErr { watchedProcesses.insert(process) }
+        }
     }
 
     private func property(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {

@@ -35,10 +35,12 @@ This test build's app, setup helpers and driver are signed with the local Apple 
 ## Listening and volume
 
 1. Save your bot settings, then select **Start streaming**. The app remembers your current audio output and selects **Playstation Airplay** automatically. Alternatively, choose **Playstation Airplay** in macOS **Sound → Output**, or select **Use as output** in the app.
-2. Selecting this output also starts streaming automatically while the app is running, including if it is already selected when the app launches. Allow **System Audio Recording Only** if requested, then relaunch the app if macOS requires it. Screen and microphone access are not needed.
+2. Selecting this output, or a Multi-Output Device containing it as an active member, also starts streaming automatically while the app is running, including if it is already selected when the app launches. Allow **System Audio Recording Only** if requested, then relaunch the app if macOS requires it. Screen and microphone access are not needed.
 3. Join the same voice channel on your PlayStation. Audio playing on the Mac is sent as the bot's voice.
 
-Mac volume keys, system volume and mute control the outgoing audio. The app's own stream level is an additional gain control and is saved between launches. If the app shows **Update output…**, install the bundled driver and restart to load its volume controls.
+With a Multi-Output Device, the app keeps that device selected so its other outputs continue playing. Adding or removing Playstation Airplay from the selected device starts or stops streaming as appropriate. Stopping the stream keeps the Multi-Output Device selected; quitting still unpublishes the virtual output.
+
+Mac volume keys, system volume and mute control the outgoing audio. The app's stream level ranges from 0% to 200%. At 100%, it preserves the original level; above 100%, it amplifies the audio. By default, starting or stopping a stream resets the level to 100%. Enable the **bookmark button** to save the current level and subsequent adjustments across starts, stops and app launches. Disable it to return to the default reset behavior. Loud sources may distort when amplified, so reduce the stream level if needed. If the app shows **Update output…**, install the bundled driver and restart to load its volume controls.
 
 The virtual output is silent locally. **Stop streaming**, quitting the app, or a streaming failure restores the previous audio output if Playstation Airplay is still selected. If the previous device is unavailable, the app uses an available built-in output. If the app launched with Playstation Airplay already selected and has not observed another output, it also uses that built-in fallback. If no suitable output is available, the app reports an error so you can select one manually.
 
@@ -58,7 +60,7 @@ Stopping cuts audio immediately, asks Discord to remove the bot from voice, and 
 
 ## Privacy and limitations
 
-- The app uses a Core Audio process tap for audio routed to its virtual output. It does not capture the screen or microphone. If an earlier development build has screen access, disable that permission and retain only system-audio access in macOS Privacy & Security.
+- The app uses a Core Audio process tap for audio routed to its virtual output. For Multi-Output Devices, it mixes the processes that render to the included virtual output into stereo and tracks changes to their output routes. If one process simultaneously renders separate streams to other devices, those streams can also be included in its mixdown. It does not capture the screen or microphone. If an earlier development build has screen access, disable that permission and retain only system-audio access in macOS Privacy & Security.
 - The Discord desktop app and Playstation Airplay are excluded to prevent feedback. Browser-based Discord is not excluded.
 - Everyone in the voice channel can hear the stream. The bot deafens itself and does not record participants. Audio travels through Discord.
 - Audio is converted to 48 kHz stereo PCM and encoded using Opus restricted-low-delay mode, capped at the channel bitrate and 128 kbps. Discord's 20 ms packet cadence is preserved. This mode removes speech-mode lookahead; it uses CELT rather than the speech-optimized codec modes.

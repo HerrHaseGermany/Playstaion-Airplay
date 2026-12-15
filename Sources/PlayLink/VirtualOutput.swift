@@ -57,6 +57,50 @@ enum VirtualOutput {
         guard status == noErr else { throw PlayLinkError.message("Could not select the audio output (\(status)).") }
     }
 
+    // Multi-output devices use Core Audio's aggregate-device API. Only active
+    // members count; a configured but disconnected member cannot receive audio.
+    static func activeSubdevices(_ device: AudioObjectID) -> [AudioObjectID] {
+        var address = property(kAudioAggregateDevicePropertyActiveSubDeviceList)
+        var size: UInt32 = 0
+        guard AudioObjectHasProperty(device, &address),
+              AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        let status = devices.withUnsafeMutableBytes {
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0.baseAddress!)
+        }
+        return status == noErr ? Array(devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size)) : []
+    }
+
+    static func outputTree(_ device: AudioObjectID,
+                           children: (AudioObjectID) -> [AudioObjectID] = activeSubdevices) -> Set<AudioObjectID> {
+        var visited = Set<AudioObjectID>()
+        var pending = [device]
+        while let next = pending.popLast() {
+            guard visited.insert(next).inserted else { continue }
+            pending.append(contentsOf: children(next))
+        }
+        return visited
+    }
+
+    static func includesVirtualOutput(uid: String) -> Bool {
+        guard let device = deviceID(forUID: uid), let virtual = deviceID() else { return false }
+        return outputTree(device).contains(virtual)
+    }
+
+    static func captureUID(current: () -> String? = defaultUID,
+                           includes: (String) -> Bool = includesVirtualOutput) -> String {
+        guard let selected = current(), includes(selected) else { return uid }
+        // Preserve the selected route so capture can choose a process mixdown
+        // for aggregates whose device-bound stream taps deliver silence.
+        return selected
+    }
+
+    static func isSelected() -> Bool {
+        guard let device = defaultDevice(), let virtual = deviceID() else { return false }
+        return outputTree(device).contains(virtual)
+    }
+
     static func defaultUID() -> String? { defaultDevice().flatMap(deviceUID) }
 
     static func driverBox() -> AudioObjectID? {
